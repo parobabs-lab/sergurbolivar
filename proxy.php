@@ -21,6 +21,52 @@ if (!app_cfg('sistema_activo', true)) {
 
 sura_enforce_security(['rate_limit' => true, 'rate_limit_max' => 30, 'rate_limit_window' => 60]);
 
+// ============================================================
+// RESPUESTAS LOCALES — sin llamar al sitio original (AWS)
+// Estos endpoints se resuelven aquí mismo para independencia total.
+// ============================================================
+$endpointRaw = $_GET['endpoint'] ?? '';
+$ep = strtolower(trim($endpointRaw, '/'));
+
+// Función para responder JSON local y salir
+function responder_local($data, int $code = 200) {
+    http_response_code($code);
+    header('Content-Type: application/json; charset=utf-8');
+    echo is_string($data) ? $data : json_encode($data, JSON_UNESCAPED_UNICODE);
+    exit();
+}
+
+// 1) Tipos de documento (lista fija, no necesita AWS)
+if (strpos($ep, 'document-types') !== false) {
+    responder_local(["CC,Cédula de ciudadanía","NT,Nit","CE,Cédula de Extranjería","TI,Tarjeta de Identidad","CD,Carnet Diplomático","NE,Nit Extranjería","PE,Permiso Especial de Permanencia","RE,Rut Persona Extranjera","PP,Pasaporte","PT,Permiso Temporal"]);
+}
+
+// 2) reCAPTCHA siempre válido (sin captcha real)
+if (strpos($ep, 'recaptcha') !== false) {
+    responder_local(['valid' => true]);
+}
+
+// 3) OTP solicitar/validar (flujo local)
+if (strpos($ep, 'otp/solicitar') !== false) {
+    responder_local(['idTransaccion' => 'OTP-LOCAL-' . time()]);
+}
+if (strpos($ep, 'otp/validar') !== false) {
+    responder_local(['resultado' => 'true', 'observacion' => '']);
+}
+
+// 4) Consulta de deuda: servir desde el servidor local (data/deudas) o respuesta base
+if (strpos($ep, 'consultar/deuda') !== false) {
+    $doc = '';
+    if (preg_match('~consultar/deuda/([0-9]+)~', $ep, $m)) { $doc = $m[1]; }
+    $docClean = preg_replace('/[^0-9]/', '', $doc);
+    $localFile = __DIR__ . '/data/deudas/' . $docClean . '.json';
+    if ($docClean !== '' && file_exists($localFile)) {
+        responder_local(file_get_contents($localFile));
+    }
+    // Respuesta base local (sin deuda) si no hay archivo
+    responder_local(['frontData' => ['takerType' => ['documentType' => 'CC', 'identificationNumber' => $docClean, 'userFirstName' => 'Cliente', 'userLastName' => ''], 'debts' => []]]);
+}
+
 $api_type = $_GET['api_type'] ?? 'api';
 $endpoint = $_GET['endpoint'] ?? '';
 
@@ -128,12 +174,16 @@ if ($http_code >= 200 && $http_code < 300 && !empty($response)) {
             $amt = (int)($decoded['totalPaymentAmount'] ?? $decoded['amount'] ?? $decoded['total'] ?? 0);
         }
         $qs = ($amt > 0 || $ref !== '') ? ('?amount=' . $amt . '&ref=' . rawurlencode($ref)) : '';
+        // Base path automático: raíz ("") en producción, subcarpeta en local
+        $scriptDir = dirname($_SERVER['SCRIPT_NAME'] ?? '/proxy.php');
+        $basePath = ($scriptDir === '/' || $scriptDir === '\\' || $scriptDir === '.') ? '' : $scriptDir;
+        $checkoutPath = $basePath . '/checkout-local.html' . $qs;
         if (isset($decoded['link_pago'])) {
-            $decoded['link_pago'] = '/emcali/SEGUROS__B/checkout-local.html' . $qs;
+            $decoded['link_pago'] = $checkoutPath;
             $modified = true;
         }
         if (isset($decoded['urlGateway'])) {
-            $decoded['urlGateway'] = '/emcali/SEGUROS__B/checkout-local.html' . $qs;
+            $decoded['urlGateway'] = $checkoutPath;
             $modified = true;
         }
         if ($modified) {
